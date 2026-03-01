@@ -1,0 +1,508 @@
+{
+  "name": "Smart Invoice & Late Payment Enforcer",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "e1b2c3d4-0005-4000-8000-000000000001",
+      "name": "Daily Check 9AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 400]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "={{ $env.INVOICES_SHEET_URL }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "Invoices"
+        },
+        "options": {
+          "range": "A:J"
+        }
+      },
+      "id": "e1b2c3d4-0005-4000-8000-000000000002",
+      "name": "Get All Invoices",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [220, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Calculate days until/past due date for each invoice\nconst invoices = $input.all();\nconst today = new Date();\ntoday.setHours(0, 0, 0, 0);\n\nconst results = [];\n\nfor (const invoice of invoices) {\n  const data = invoice.json;\n  \n  // Skip paid invoices\n  if (data.status === 'paid' || data.status === 'cancelled') continue;\n  \n  const dueDate = new Date(data.due_date);\n  dueDate.setHours(0, 0, 0, 0);\n  \n  const diffTime = dueDate.getTime() - today.getTime();\n  const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));\n  \n  let action = 'none';\n  if (diffDays === 3) action = 'reminder_3days';\n  else if (diffDays === 0) action = 'due_today';\n  else if (diffDays === -7) action = 'overdue_7days';\n  else if (diffDays === -14) action = 'overdue_14days_late_fee';\n  else if (diffDays < -14 && diffDays % 7 === 0) action = 'overdue_weekly';\n  \n  if (action !== 'none') {\n    results.push({\n      json: {\n        ...data,\n        daysUntilDue: diffDays,\n        daysOverdue: Math.max(0, -diffDays),\n        action,\n        invoiceId: data.invoice_id || data.id,\n        clientName: data.client_name,\n        clientEmail: data.client_email,\n        amount: data.amount,\n        currency: data.currency || 'USD',\n        dueDate: data.due_date,\n        description: data.description || data.project\n      }\n    });\n  }\n}\n\nreturn results.length > 0 ? results : [{ json: { action: 'no_action_needed' } }];"
+      },
+      "id": "e1b2c3d4-0005-4000-8000-000000000003",
+      "name": "Calculate Due Dates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-has-action",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "no_action_needed",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e1b2c3d4-0005-4000-8000-000000000004",
+      "name": "Has Actions?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [660, 400]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "reminder_3days",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "3 Days Before"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "due_today",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Due Today"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "overdue_7days",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "7 Days Overdue"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "overdue_14days_late_fee",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "14 Days - Late Fee"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "e1b2c3d4-0005-4000-8000-000000000005",
+      "name": "Route by Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [880, 400]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.clientEmail }}",
+        "subject": "=Friendly reminder: Invoice #{{ $json.invoiceId }} due in 3 days",
+        "message": "=Hi {{ $json.clientName }},\n\nJust a friendly heads-up that Invoice #{{ $json.invoiceId }} for {{ $json.currency }} {{ $json.amount }} is due on {{ $json.dueDate }}.\n\nProject: {{ $json.description }}\n\nIf you've already arranged payment, please disregard this message. Otherwise, please ensure payment is made by the due date.\n\nThank you for your business!\n\nBest regards",
+        "options": {}
+      },
+      "id": "e1b2c3d4-0005-4000-8000-000000000006",
+      "name": "Email - 3 Day Reminder",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1160, 200]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.clientEmail }}",
+        "subject": "=Invoice #{{ $json.invoiceId }} is due today",
+        "message": "=Hi {{ $json.clientName }},\n\nThis is a polite reminder that Invoice #{{ $json.invoiceId }} for {{ $json.currency }} {{ $json.amount }} is due today ({{ $json.dueDate }}).\n\nProject: {{ $json.description }}\n\nPlease arrange payment at your earliest convenience.\n\nIf you have any questions about this invoice, don't hesitate to reach out.\n\nThank you!\n\nBest regards",
+        "options": {}
+      },
+      "id": "e1b2c3d4-0005-4000-8000-000000000007",
+      "name": "Email - Due Today",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1160, 400]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.clientEmail }}",
+        "subject": "=OVERDUE: Invoice #{{ $json.invoiceId }} - 7 days past due",
+        "message": "=Hi {{ $json.clientName }},\n\nI'm writing to bring to your attention that Invoice #{{ $json.invoiceId }} for {{ $json.currency }} {{ $json.amount }} is now 7 days past due.\n\nOriginal due date: {{ $json.dueDate }}\nProject: {{ $json.description }}\n\nPlease arrange immediate payment to avoid any late fees being applied.\n\nPer our agreement, a late fee will be added after 14 days.\n\nIf there are any issues with the invoice, please contact me directly so we can resolve this promptly.\n\nThank you for your attention to this matter.\n\nBest regards",
+        "options": {}
+      },
+      "id": "e1b2c3d4-0005-4000-8000-000000000008",
+      "name": "Email - 7 Day Overdue",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1160, 600]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Calculate late fee (5% of invoice amount)\nconst data = $input.first().json;\nconst lateFeePercent = 5;\nconst amount = parseFloat(data.amount);\nconst lateFee = (amount * lateFeePercent / 100).toFixed(2);\nconst newTotal = (amount + parseFloat(lateFee)).toFixed(2);\n\nreturn [{\n  json: {\n    ...data,\n    originalAmount: data.amount,\n    lateFeePercent,\n    lateFee,\n    newTotal,\n    lateFeeAppliedDate: new Date().toISOString().split('T')[0]\n  }\n}];"
+      },
+      "id": "e1b2c3d4-0005-4000-8000-000000000009",
+      "name": "Calculate Late Fee",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1160, 800]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.clientEmail }}",
+        "subject": "=URGENT: Invoice #{{ $json.invoiceId }} - Late fee applied",
+        "message": "=Hi {{ $json.clientName }},\n\nInvoice #{{ $json.invoiceId }} is now 14 days overdue. As per our agreement, a {{ $json.lateFeePercent }}% late fee has been applied.\n\nOriginal Amount: {{ $json.currency }} {{ $json.originalAmount }}\nLate Fee ({{ $json.lateFeePercent }}%): {{ $json.currency }} {{ $json.lateFee }}\n━━━━━━━━━━━━━━━\nNew Total Due: {{ $json.currency }} {{ $json.newTotal }}\n\nProject: {{ $json.description }}\nOriginal Due Date: {{ $json.dueDate }}\nLate Fee Applied: {{ $json.lateFeeAppliedDate }}\n\nPlease arrange payment immediately to prevent further action.\n\nRegards",
+        "options": {}
+      },
+      "id": "e1b2c3d4-0005-4000-8000-000000000010",
+      "name": "Email - Late Fee Notice",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1380, 800]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.notion.com/v1/pages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.NOTION_API_KEY }}"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"parent\": { \"database_id\": \"{{ $env.NOTION_INVOICES_DB_ID }}\" },\n  \"properties\": {\n    \"Invoice ID\": { \"title\": [{ \"text\": { \"content\": \"{{ $json.invoiceId }}\" } }] },\n    \"Client\": { \"rich_text\": [{ \"text\": { \"content\": \"{{ $json.clientName }}\" } }] },\n    \"Action\": { \"select\": { \"name\": \"{{ $json.action }}\" } },\n    \"Amount\": { \"number\": {{ $json.amount }} },\n    \"Days Overdue\": { \"number\": {{ $json.daysOverdue || 0 }} },\n    \"Date\": { \"date\": { \"start\": \"{{ new Date().toISOString().split('T')[0] }}\" } },\n    \"Status\": { \"select\": { \"name\": \"{{ $json.daysOverdue > 0 ? 'Overdue' : 'Pending' }}\" } }\n  }\n}",
+        "options": {}
+      },
+      "id": "e1b2c3d4-0005-4000-8000-000000000011",
+      "name": "Log to Notion",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1600, 400]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "={{ $env.INVOICES_SHEET_URL }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "Invoices"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "invoice_id": "={{ $json.invoiceId }}",
+            "last_reminder_date": "={{ new Date().toISOString().split('T')[0] }}",
+            "last_action": "={{ $json.action }}",
+            "late_fee": "={{ $json.lateFee || '0' }}"
+          }
+        },
+        "options": {
+          "cellFormat": "USER_ENTERED"
+        }
+      },
+      "id": "e1b2c3d4-0005-4000-8000-000000000012",
+      "name": "Update Invoice Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1600, 600]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "=📋 *Invoice Action Summary*\n\n📄 Invoice: #{{ $json.invoiceId }}\n👤 Client: {{ $json.clientName }}\n💰 Amount: {{ $json.currency }} {{ $json.amount }}\n📅 Due: {{ $json.dueDate }}\n\n🔔 Action: {{ $json.action }}\n📊 Days Overdue: {{ $json.daysOverdue || 'Not yet due' }}\n\n✅ Email sent & logged to Notion",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "e1b2c3d4-0005-4000-8000-000000000013",
+      "name": "Notify Owner",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1820, 400]
+    }
+  ],
+  "connections": {
+    "Daily Check 9AM": {
+      "main": [
+        [
+          {
+            "node": "Get All Invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get All Invoices": {
+      "main": [
+        [
+          {
+            "node": "Calculate Due Dates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Due Dates": {
+      "main": [
+        [
+          {
+            "node": "Has Actions?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Actions?": {
+      "main": [
+        [
+          {
+            "node": "Route by Action",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Route by Action": {
+      "main": [
+        [
+          {
+            "node": "Email - 3 Day Reminder",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email - Due Today",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email - 7 Day Overdue",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Calculate Late Fee",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email - 3 Day Reminder": {
+      "main": [
+        [
+          {
+            "node": "Log to Notion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email - Due Today": {
+      "main": [
+        [
+          {
+            "node": "Log to Notion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email - 7 Day Overdue": {
+      "main": [
+        [
+          {
+            "node": "Log to Notion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Late Fee": {
+      "main": [
+        [
+          {
+            "node": "Email - Late Fee Notice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email - Late Fee Notice": {
+      "main": [
+        [
+          {
+            "node": "Log to Notion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log to Notion": {
+      "main": [
+        [
+          {
+            "node": "Update Invoice Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Invoice Sheet": {
+      "main": [
+        [
+          {
+            "node": "Notify Owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "versionId": "1",
+  "meta": {
+    "instanceId": ""
+  },
+  "tags": [
+    {
+      "name": "Finance"
+    },
+    {
+      "name": "Invoicing"
+    },
+    {
+      "name": "Freelancer"
+    }
+  ],
+  "pinData": {}
+}
